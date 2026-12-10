@@ -12,55 +12,65 @@ parameters:
 
 ---
 
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qdrant-storage-pvc
+  namespace: ecomm
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: qdrant-gp3
+  resources:
+    requests:
+      storage: 50Gi
+
+---
+
 apiVersion: apps/v1
-kind: StatefulSet
+kind: Deployment
 metadata:
   name: qdrant
   namespace: ecomm
-  labels: 
+  labels:
     app: qdrant
 spec:
   replicas: 1
-  serviceName: qdrant
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
-      app: qdrant  
+      app: qdrant
   template:
     metadata:
       labels:
         app: qdrant
     spec:
       containers:
-      - name: qdrant
-        image: qdrant/qdrant:v1.19.1
-        ports:
-        - containerPort: 6333
-          name: http
-        - containerPort: 6334
-          name: grpc
-        env:
-        - name: QDRANT__STORAGE__PERFORMANCE__MAX__SEARCH__THREADS
-          value: "0"
-        resources:
-          limits:
-            cpu: "2"
-            memory: 4Gi
-          requests: 
-            cpu: "1"
-            memory: 4Gi
-        volumeMounts:
+        - name: qdrant
+          image: qdrant/qdrant:v1.19.1
+          ports:
+            - containerPort: 6333
+              name: http
+            - containerPort: 6334
+              name: grpc
+          env:
+            - name: QDRANT__STORAGE__PERFORMANCE__MAX__SEARCH__THREADS
+              value: "0"
+          resources:
+            limits:
+              cpu: "2"
+              memory: 4Gi
+            requests:
+              cpu: "1"
+              memory: 4Gi
+          volumeMounts:
+            - name: qdrant-storage
+              mountPath: /qdrant/storage
+      volumes:
         - name: qdrant-storage
-          mountPath: /qdrant/storage
-  volumeClaimTemplates:
-    - metadata:
-        name: qdrant-storage
-      spec:
-        accessModes: ["ReadWriteOnce"]
-        storageClassName: "qdrant-gp3"
-        resources:
-          requests:
-            storage: 50Gi
-
+          persistentVolumeClaim:
+            claimName: qdrant-storage-pvc
 ---
 
 apiVersion: v1
@@ -84,24 +94,24 @@ spec:
 
 ---
 
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: qdrant-ingress
-  namespace: ecomm
-  annotations:
-    alb.ingress.kubernetes.io/group.name: ecomm-ingress-group
-    alb.ingress.kubernetes.io/scheme: internet-facing
-    alb.ingress.kubernetes.io/target-type: ip
-spec:
-  ingressClassName: alb
-  rules:
-    - http:
-        paths:
-          - path: /qdrant
-            pathType: Prefix
-            backend:
-              service:
-                name: qdrant-svc
-                port:
-                  number: 6333       
+# apiVersion: networking.k8s.io/v1
+# kind: Ingress
+# metadata:
+#   name: qdrant-ingress
+#   namespace: ecomm
+#   annotations:
+#     alb.ingress.kubernetes.io/group.name: ecomm-ingress-group
+#     alb.ingress.kubernetes.io/scheme: internet-facing
+#     alb.ingress.kubernetes.io/target-type: ip
+# spec:
+#   ingressClassName: alb
+#   rules:
+#     - http:
+#         paths:
+#           - path: /qdrant
+#             pathType: Prefix
+#             backend:
+#               service:
+#                 name: qdrant-svc
+#                 port:
+#                   number: 6333       

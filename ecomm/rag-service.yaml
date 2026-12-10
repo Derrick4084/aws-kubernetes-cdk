@@ -1,70 +1,69 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: rag
+  name: rag-app
   namespace: ecomm
   labels:
-    app: rag
+    app: rag-app
 spec:
-  replicas: 3
+  replicas: 1
   selector:
     matchLabels:
-      app: rag
+      app: rag-app
   template:
-  
     metadata:
       labels:
-        app: rag
-        workload-group: ecomm-services
+        app: rag-app       
     spec:
+      serviceAccountName: ecomm
       nodeSelector:
-        karpenter.sh/nodepool: ecomm-nodepool
+        workload-type: ecomm-app
       imagePullSecrets:
         - name: ghcr-image-pull
-
-      serviceAccountName: ecomm
-
       containers:
-        - name: rag
+        - name: rag-app
           image: ghcr.io/derrick4084/spring-ai-rag:latest
           imagePullPolicy: Always
-
           ports:
             - name: rag-http
               containerPort: 8080
               protocol: TCP
-
           env:
             - name: JAVA_TOOL_OPTIONS
               value: "{java_tool_options}"
 
+            - name: POSTGRES_DB_SECRET_NAME
+              value: "{postgres_db_secret_name}"
+
+            - name: MCP_HOST
+              value: "{mcp_host}"
+
+            - name: MCP_PORT
+              value: "{mcp_port}"
+
             - name: EMBEDDING_HOST
               value: "{embedding_host}"
+
             - name: EMBEDDING_PORT
               value: "{embedding_port}"
 
             - name: MODEL_HOST
               value: "{model_host}"
+
             - name: MODEL_PORT
               value: "{model_port}"
 
-            - name: MCP_HOST
-              value: "{mcp_host}"
-            - name: MCP_PORT
-              value: "{mcp_port}"
+            - name: QDRANT_HOST
+              value: "{qdrant_host}"
 
-            - name: POSTGRES_DB_SECRET_NAME
-              value: "{postgres_db_secret_name}"
+            - name: QDRANT_PORT
+              value: "{qdrant_port}"
 
             - name: ZIPKIN_HOST
               value: "{zipkin_host}"
+
             - name: ZIPKIN_PORT
               value: "{zipkin_port}"
-
-            - name: QDRANT_HOST
-              value: "{qdrant_host}"
-            - name: QDRANT_PORT
-              value: "{qdrant_port}"
 
           resources:
             requests:

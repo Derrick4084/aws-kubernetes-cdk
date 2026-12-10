@@ -25,7 +25,7 @@ class RoleStatements:
                 "pods.eks.amazonaws.com"
             ).with_session_tags(),
             role_name=f"{role_name}",
-            description="Pod Identity role for observation tools",
+            description="Base principal role for pods",
         )
         return principal
 

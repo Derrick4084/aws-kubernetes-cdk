@@ -136,6 +136,13 @@ class RolePolicyStatements:
             ),
             _iam.PolicyStatement(
                 actions=[
+                    "aoss:APIAccessAll"
+                ],
+                effect=_iam.Effect.ALLOW,
+                resources=["*"]
+            ),
+            _iam.PolicyStatement(
+                actions=[
                     "s3:GetObject",
                 ],
                 resources=[

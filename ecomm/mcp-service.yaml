@@ -1,57 +1,57 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: mcp
+  name: mcp-app
   namespace: ecomm
   labels:
-    app: mcp
+    app: mcp-app
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: mcp
+      app: mcp-app
   template:
-
     metadata:
       labels:
-        app: mcp
+        app: mcp-app
         workload-group: ecomm-services
     spec:
+      serviceAccountName: ecomm
       nodeSelector:
-        karpenter.sh/nodepool: ecomm-nodepool
+        workload-type: ecomm-app
       imagePullSecrets:
         - name: ghcr-image-pull
-        
-      serviceAccountName: ecomm
-
-
       containers:
         - name: mcp
           image: ghcr.io/derrick4084/spring-ai-mcp:latest
           imagePullPolicy: Always
-
           ports:
             - name: mcp-http
               containerPort: 8075
               protocol: TCP
-
           env:
             - name: JAVA_TOOL_OPTIONS
+              # value: "-Xms512m -Xmx1536m -XX:+UseG1GC"
               value: "{java_tool_options}"
 
             - name: WEATHER_API_SECRET_NAME
-              value: "{weather_api_secret_name}" # replace with your model endpoint
+              # value: "open-weather-api"
+              value: "{weather_api_secret_name}"
 
             - name: ZIPKIN_HOST
+              # value: "zipkin-svc"
               value: "{zipkin_host}"
 
             - name: ZIPKIN_PORT
+              # value: "9411"
               value: "{zipkin_port}"
 
             - name: QDRANT_HOST
+              # value: "qdrant-svc"
               value: "{qdrant_host}"
 
             - name: QDRANT_PORT
+              # value: "6334"
               value: "{qdrant_port}"
 
           resources:
@@ -78,10 +78,10 @@ metadata:
   name: mcp-svc
   namespace: ecomm
   labels:
-    app: mcp
+    app: mcp-app
 spec:
   selector:
-    app: mcp
+    app: mcp-app
   type: ClusterIP
   ports:
     - name: mcp-http

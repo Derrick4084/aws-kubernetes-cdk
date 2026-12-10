@@ -1,60 +1,65 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: ecomm
+  name: ecomm-app
   namespace: ecomm
   labels:
-    app: ecomm
+    app: ecomm-app
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: ecomm
-  template:
-    
+      app: ecomm-app
+  template:   
     metadata:
       labels:
-        app: ecomm
+        app: ecomm-app
         workload-group: ecomm-services
     spec:
-      nodeSelector:
-        karpenter.sh/nodepool: ecomm-nodepool
-      imagePullSecrets:
-        - name: ghcr-image-pull
-
       serviceAccountName: ecomm
-
-      
+      nodeSelector:
+        workload-type: ecomm-app
+      imagePullSecrets:
+        - name: ghcr-image-pull      
       containers:
-        - name: ecomm
+        - name: ecomm-app
           image: ghcr.io/derrick4084/services-modulith:latest
           imagePullPolicy: Always
-
           ports:
             - name: ecomm-http
               containerPort: 8079
               protocol: TCP
-
           env:
             - name: JAVA_TOOL_OPTIONS
+              # value: "-Xms512m -Xmx3200m -XX:+UseG1GC"
               value: "{java_tool_options}"
 
             - name: POSTGRES_DB_SECRET_NAME
+              # value: "{java_tool_options}"
               value: "{postgres_db_secret_name}"
 
             - name: DOCUMENTDB_SECRET_NAME
+              # value: "DocumentDBSecretFD0B88CB-q2Fh63p1v8ad"
               value: "{documentdb_secret_name}"
 
+            - name: REDIS_SECRET_NAME
+              # value: "redis-secret"
+              value: "{redis_secret_name}"
+
             - name: ZIPKIN_HOST
+              # value: "zipkin-svc"
               value: "{zipkin_host}"
 
             - name: ZIPKIN_PORT
+              # value: "9411"
               value: "{zipkin_port}"
 
             - name: REDIS_HOST
+              # value: "master.rer1fpdwgpix9va8.pkgx25.use1.cache.amazonaws.com"
               value: "{redis_host}"
 
             - name: REDIS_PORT
+              # value: "6379"
               value: "{redis_port}"
 
           resources:

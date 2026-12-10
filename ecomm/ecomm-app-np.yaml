@@ -6,7 +6,7 @@ spec:
   template:
     metadata:
       labels:
-        workload-type: general-purpose
+        workload-type: ecomm-app
         workload-group: ecomm-services
 
     spec:
@@ -40,6 +40,10 @@ spec:
         - key: karpenter.k8s.aws/instance-size
           operator: In
           values: ["large", "xlarge", "2xlarge"]
+
+        - key: workload-type
+          operator: In
+          values: ["ecomm-app"]
 
   limits:
     cpu: "32"

@@ -2,76 +2,117 @@ import yaml
 from aws_cdk import (
     Stack,
     Aws,
+    CfnResource,
+    CfnDeletionPolicy,
     aws_eks as eks
 )
 from constructs import Construct
-from configs.roles import RoleStatements
+from aws_cdk.lambda_layer_kubectl_v36 import KubectlV36Layer
 
 
 class EcommEksStack(Stack):
     def __init__(self, scope: Construct, construct_id: str, 
-                 cluster: eks.ICluster,
-                 pg_info: dict,
-                 docdb_info: dict,
-                 embedding_info: dict,
-                 microservices_info: dict,
-                 model_info: dict,
-                 qdrant_info: dict,
-                 redis_info: dict,
-                 zipkin_info: dict,
-                 **kwargs
-                ) -> None:
+                eks_info: dict,
+                pg_info: dict,
+                docdb_info: dict,
+                llm_info: dict,
+                microservices_info: dict,         
+                redis_info: dict,                
+                **kwargs
+            ) -> None:
         super().__init__(scope, construct_id, **kwargs)
 
 
-        # role_statemens = RoleStatements()
-
-        # ecomm_pod_role = role_statemens.ecomm_pod_id_role_stmt(self)
-        # ecomm_pod_sa = eks.ServiceAccount(
-        #     self,
-        #     "EcommAppServiceAccount",
-        #     cluster=cluster,
-        #     name="ecomm",
-        #     namespace="ecomm",
-        # ) 
-        # ecomm_pod_sa.node.add_dependency(ecomm_pod_role)
+        # Function to set deletion policy to retain for all resources in a manifest
+        def set_retain(manifest):
+            for child in manifest.node.find_all():
+                if isinstance(child, CfnResource):
+                    child.cfn_options.deletion_policy = CfnDeletionPolicy.RETAIN
 
 
-        # ecomm_pod_identity = eks.CfnPodIdentityAssociation(
-        #     self,
-        #     "EcommPodIdentityAssociation",
-        #     cluster_name=cluster.cluster_name,
-        #     namespace="ecomm",
-        #     service_account="ecomm",
-        #     role_arn=ecomm_pod_role.role_arn,
-        # )
-        # ecomm_pod_identity.node.add_dependency(ecomm_pod_sa)
+        
 
+        cluster = eks.Cluster.from_cluster_attributes(
+            self, "ImportedCluster",
+            cluster_name=eks_info["cluster-name"],
+            kubectl_role_arn=eks_info["cluster-kubectl-role-arn"],
+            kubectl_layer=KubectlV36Layer(self, "ecomm-kubectl-layer")
+        )
+
+
+
+        external_secrets_ns = cluster.add_manifest(
+            "ExternalSecretsNamespace",
+            {
+                "apiVersion": "v1",
+                "kind": "Namespace",
+                "metadata": {"name": "external-secrets"},
+            }
+        )
+
+       
+        external_secrets_chart = cluster.add_helm_chart(
+            "ExternalSecretsOperator",
+            repository="https://charts.external-secrets.io",
+            chart="external-secrets",
+            release="external-secrets",
+            namespace="external-secrets",
+            create_namespace=False,
+            values={
+                "installCRDs": True,
+                "serviceAccount": {
+                    "create": False,
+                    "name": "external-secrets",
+                },
+            },
+        )
+        external_secrets_chart.node.add_dependency(external_secrets_ns)
+
+
+        ecomm_nc = cluster.add_manifest("ecomm-app-nodeclass", 
+                yaml.safe_load(open("ecomm/ecomm-app-nc.yaml").read().format(
+                    role_name=eks_info["karpenter-node-role-name"],
+                    cluster_name=eks_info["cluster-name"],
+        )))
+        # ecomm_nc.node.add_dependency(self.karpenter)
+        set_retain(ecomm_nc)
+
+
+        ecomm_np = cluster.add_manifest("ecomm-app-nodepool", 
+                        yaml.safe_load(open("ecomm/ecomm-app-np.yaml").read()))
+        ecomm_np.node.add_dependency(ecomm_nc)
+        set_retain(ecomm_np)
 
         with open("ecomm/image-pull.yaml", "r") as f:
+            image_pull_yaml = f.read().replace(
+                "{region}", Aws.REGION
+            )
+
             image_pull_manifests = [
-                image_pull_manifest
-                for image_pull_manifest in yaml.safe_load_all(
-                    f.read().format(
-                        region=Aws.REGION
-                    )
-                )
-                if image_pull_manifest is not None
+                manifest
+                for manifest in yaml.safe_load_all(image_pull_yaml)
+                if manifest is not None
             ]
+
 
         previous_manifest = None
 
         for i, image_pull_manifest in enumerate(image_pull_manifests):
-            manifest = cluster.add_manifest(f"ImagePullManifest{i}", image_pull_manifest)
-            # manifest.node.add_dependency(ecomm_ns)
+            manifest = cluster.add_manifest(
+                f"ImagePullManifest{i}", 
+                image_pull_manifest
+            )
+
+            # Ensure External Secrets Operator and CRDs are installed first.
+            manifest.node.add_dependency(external_secrets_chart)
+
+            # Preserve the order of the YAML documents.
             if previous_manifest is not None:
                 manifest.node.add_dependency(previous_manifest)
 
             previous_manifest = manifest
-
         
         image_pull_dependency = previous_manifest
-
 
         with open("ecomm/ecomm-service.yaml", "r") as f:
             ecomm_manifests = [
@@ -79,12 +120,14 @@ class EcommEksStack(Stack):
                 for ecomm_manifest in yaml.safe_load_all(
                     f.read().format(
                         java_tool_options="-Xms512m -Xmx3200m -XX:+UseG1GC",
-                        postgres_db_secret_name=pg_info["secret-name"],
-                        documentdb_secret_name=docdb_info["secret-name"],
-                        zipkin_host=zipkin_info["host"],
-                        zipkin_port=zipkin_info["port"],
+                        postgres_db_secret_name=pg_info["pg-secret-name"],
+                        documentdb_secret_name=docdb_info["docdb-secret-name"],
+                        redis_secret_name=redis_info["redis-secret-name"],
                         redis_host=redis_info["redis-endpoint"],
                         redis_port=redis_info["redis-port"],
+                        zipkin_host=microservices_info["zipkin-host"],
+                        zipkin_port=microservices_info["zipkin-port"],
+                        
                     )
                 )
                 if ecomm_manifest is not None
@@ -103,11 +146,11 @@ class EcommEksStack(Stack):
                 for mcp_manifest in yaml.safe_load_all(
                     f.read().format(
                         java_tool_options="-Xms512m -Xmx1536m -XX:+UseG1GC",
-                        weather_api_secret_name="open-weather-api",
-                        zipkin_host=zipkin_info["host"],
-                        zipkin_port=zipkin_info["port"],
-                        qdrant_host=qdrant_info["host"],
-                        qdrant_port=qdrant_info["port"],
+                        weather_api_secret_name=microservices_info["weather-api-secret-name"],
+                        zipkin_host=microservices_info["zipkin-host"],
+                        zipkin_port=microservices_info["zipkin-port"],
+                        qdrant_host=microservices_info["qdrant-host"],
+                        qdrant_port=microservices_info["qdrant-port"],
                     )
                 )
                 if mcp_manifest is not None
@@ -126,17 +169,17 @@ class EcommEksStack(Stack):
                 for rag_manifest in yaml.safe_load_all(
                     f.read().format(
                         java_tool_options="-Xms512m -Xmx1536m -XX:+UseG1GC",
-                        postgres_db_secret_name=pg_info["secret-name"],
+                        postgres_db_secret_name=pg_info["pg-secret-name"],
                         mcp_host=microservices_info["mcp-host"],
                         mcp_port=microservices_info["mcp-port"],
-                        embedding_host=embedding_info["host"],
-                        embedding_port=embedding_info["port"],
-                        model_host=model_info["host"],
-                        model_port=model_info["port"],
-                        qdrant_host=qdrant_info["host"],
-                        qdrant_port=qdrant_info["port"],
-                        zipkin_host=zipkin_info["host"],
-                        zipkin_port=zipkin_info["port"],
+                        embedding_host=llm_info["embedding-host"],
+                        embedding_port=llm_info["embedding-port"],
+                        model_host=llm_info["model-host"],
+                        model_port=llm_info["model-port"],
+                        qdrant_host=microservices_info["qdrant-host"],
+                        qdrant_port=microservices_info["qdrant-port"],
+                        zipkin_host=microservices_info["zipkin-host"],
+                        zipkin_port=microservices_info["zipkin-port"],
                     )
                 )
                 if rag_manifest is not None

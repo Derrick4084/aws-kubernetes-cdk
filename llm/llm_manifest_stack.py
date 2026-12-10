@@ -1,19 +1,68 @@
 import yaml
 from aws_cdk import (
     Stack,
+    CfnResource,
+    CfnDeletionPolicy,
     aws_eks as eks,
 )
 from constructs import Construct
+from aws_cdk.lambda_layer_kubectl_v36 import KubectlV36Layer
 
 
 class LlmManifestStack(Stack):
     def __init__(self, scope: Construct, construct_id: str, 
-            cluster: eks.ICluster,
+            eks_info: dict,
             lustre_info: dict,
             karpenter_chart, 
             **kwargs
         ) -> None:
         super().__init__(scope, construct_id, **kwargs)
+
+
+        # Function to set deletion policy to retain for all resources in a manifest
+        def set_retain(manifest):
+            for child in manifest.node.find_all():
+                if isinstance(child, CfnResource):
+                    child.cfn_options.deletion_policy = CfnDeletionPolicy.RETAIN
+
+
+        cluster = eks.Cluster.from_cluster_attributes(
+            self, "ImportedCluster",
+            cluster_name=eks_info["cluster-name"],
+            kubectl_role_arn=eks_info["cluster-kubectl-role-arn"],
+            kubectl_layer=KubectlV36Layer(self, "llm-kubectl-layer")
+        )
+
+
+        embedding_nc = cluster.add_manifest("embedding-nodeclass", 
+            yaml.safe_load(open("llm/embedding-nc.yaml").read().format(
+                role_name=eks_info["karpenter-node-role-name"],    
+                cluster_name=eks_info["cluster-name"],
+        )))
+        set_retain(embedding_nc)
+        
+        model_nc = cluster.add_manifest("model-nodeclass", 
+            yaml.safe_load(open("llm/model-gpu-nc.yaml").read().format(
+                role_name=eks_info["karpenter-node-role-name"], 
+                cluster_name=eks_info["cluster-name"]
+        )))     
+        set_retain(model_nc)
+
+
+        embedding_np = cluster.add_manifest("embedding-nodepool", 
+                yaml.safe_load(open("llm/embedding-np.yaml").read().format(
+                    fsx_az=lustre_info["fsx-az"]
+        )))
+        set_retain(embedding_np)
+        embedding_np.node.add_dependency(embedding_nc)
+
+
+        model_np = cluster.add_manifest("model-nodepool", 
+                yaml.safe_load(open("llm/model-gpu-np.yaml").read().format(
+                    fsx_az=lustre_info["fsx-az"]
+        )))
+        set_retain(model_np)
+        model_np.node.add_dependency(model_nc)
 
 
         '''
@@ -113,6 +162,12 @@ class LlmManifestStack(Stack):
         karpenter_restart.node.add_dependency(karpenter_restart_rolebinding)
 
 
+        
+
+
+
+
+
 
         # Download models into FSX persistant volume
         model_download = cluster.add_manifest("model-download", 
@@ -145,7 +200,6 @@ class LlmManifestStack(Stack):
                 for manifest in yaml.safe_load_all(f)
                 if manifest is not None
             ] 
-    
           
         cluster.add_manifest(
             "ModelDeploymentManifest",

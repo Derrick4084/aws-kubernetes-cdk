@@ -1,5 +1,4 @@
 import json
-import yaml
 from aws_cdk import (
     Aws,
     aws_ec2 as ec2,
@@ -8,8 +7,6 @@ from aws_cdk import (
     aws_sqs as sqs,  
     Tags,
     Duration,
-    CfnResource,
-    CfnDeletionPolicy,
     Stack   
 )
 from constructs import Construct
@@ -26,20 +23,13 @@ class EksStack(Stack):
             scope: Construct, 
             construct_id: str, 
             vpc: ec2.IVpc,
-            lustre_info: dict,
             enable_alb: bool = False, 
             **kwargs
         ) -> None:
         super().__init__(scope, construct_id, **kwargs)
 
 
-        # Function to set deletion policy to retain for all resources in a manifest
-        def set_retain(manifest):
-            for child in manifest.node.find_all():
-                if isinstance(child, CfnResource):
-                    child.cfn_options.deletion_policy = CfnDeletionPolicy.RETAIN
-
-
+        
         # Import the VPC and Lustre information
         # Set cluster name and other variables
         imported_vpc = vpc
@@ -54,21 +44,13 @@ class EksStack(Stack):
         ebs_csi_addon_role = role_statements.ebs_csi_pod_id_role_stmt(self)
         vpc_cni_role = role_statements.vpc_cni_pod_id_role_stmt(self)
         fsx_csi_controller_role = role_statements.fsx_csi_controller_role_stmt(self)
-        external_secrets_role = role_statements.external_secrets_pod_id_role_stmt(self)
         ecomm_app_role = role_statements.ecomm_pod_id_role_stmt(self)
-        
+
         karpenter_node_role = role_statements.karpenter_node_role_stmt(
             self, 
             clustername=clustername
         )
-        
-        model_storage_role = role_statements.model_storage_pod_id_role_stmt(
-            self, 
-            fsx_bucket_arn=lustre_info["fsx-bucket-arn"]
-        )
-        self.model_storage_role_name = model_storage_role.role_name
-
-
+           
         '''
         SQS queue for Karpenter node disruption notifications
         '''
@@ -98,7 +80,7 @@ class EksStack(Stack):
         '''
         EKS Cluster
         '''
-        self.eks_cluster = eks.Cluster(
+        eks_cluster = eks.Cluster(
             self,
             "EKSCluster",
             bootstrap_cluster_creator_admin_permissions=True,
@@ -118,17 +100,17 @@ class EksStack(Stack):
                 eks.ClusterLoggingTypes.SCHEDULER
             ]
         )
-        self.eks_cluster.role.add_managed_policy(
+        eks_cluster.role.add_managed_policy(
             _iam.ManagedPolicy.from_aws_managed_policy_name("AmazonEKSClusterPolicy")
         )
-        Tags.of(self.eks_cluster.cluster_security_group).add("karpenter.sh/discovery", clustername)
+        Tags.of(eks_cluster.cluster_security_group).add("karpenter.sh/discovery", clustername)
 
 
         '''
         Allow all traffic from EKS cluster security group
         '''
         karpenter_sg.add_ingress_rule(
-            peer=self.eks_cluster.cluster_security_group,
+            peer=eks_cluster.cluster_security_group,
             connection=ec2.Port.all_traffic(),
             description="Allow all traffic from EKS cluster security group"
         )
@@ -141,37 +123,26 @@ class EksStack(Stack):
         '''
         Allow EKS control plane to register Karpenter nodes
         '''
-        self.eks_cluster.cluster_security_group.add_ingress_rule(
+        eks_cluster.cluster_security_group.add_ingress_rule(
             peer=karpenter_sg,
             connection=ec2.Port.tcp(443),
             description="Allow Karpenter nodes to register with EKS control plane"
         )
 
-        '''
-        Allow Karpenter nodes to communicate with Lustre file system
-        '''
-        lustre_sg = ec2.SecurityGroup.from_security_group_id(
-            self, "LustreSG", lustre_info["fsx-sg-id"]
-        )
-        lustre_sg.add_ingress_rule(
-            peer=karpenter_sg,
-            connection=ec2.Port.tcp(988),
-            description="Allow Lustre traffic from Karpenter nodes"
-        )
-        lustre_sg.add_ingress_rule(
-            peer=karpenter_sg,
-            connection=ec2.Port.tcp_range(1018, 1023),
-            description="Allow Lustre traffic from Karpenter nodes"
-        )
-
-        self.eks_cluster.cluster_security_group.add_ingress_rule(
+       
+        """
+        Allow DNS UDP from Karpenter nodes to CoreDNS
+        """
+        eks_cluster.cluster_security_group.add_ingress_rule(
             peer=karpenter_sg,
             connection=ec2.Port.udp(53),
             description="Allow DNS UDP from Karpenter nodes"
         )
 
-        # Allow DNS TCP from Karpenter nodes to CoreDNS
-        self.eks_cluster.cluster_security_group.add_ingress_rule(
+        """
+        Allow DNS TCP from Karpenter nodes to CoreDNS
+        """
+        eks_cluster.cluster_security_group.add_ingress_rule(
             peer=karpenter_sg,
             connection=ec2.Port.tcp(53),
             description="Allow DNS TCP from Karpenter nodes"
@@ -205,7 +176,7 @@ class EksStack(Stack):
         Create a system node group for core services
         '''
         system_node_group = eks.Nodegroup(self, "SystemNodeGroup",
-            cluster=self.eks_cluster,
+            cluster=eks_cluster,
             nodegroup_name=f"{clustername}-system-nodegroup",
             subnets=ec2.SubnetSelection(subnet_type=ec2.SubnetType.PRIVATE_WITH_EGRESS),
             instance_types=[
@@ -236,7 +207,7 @@ class EksStack(Stack):
         '''
         Grant user access to EKS cluster
         '''
-        self.eks_cluster.grant_access(
+        eks_cluster.grant_access(
             id="DerrickEksAdminAccess",
             principal=f"arn:aws:iam::{Aws.ACCOUNT_ID}:user/Derrick", # add your eks admin name,
             access_policies=[
@@ -246,11 +217,10 @@ class EksStack(Stack):
             ]
         )
 
-
         '''
         Grant Karpenter node role access to EKS cluster
         '''
-        self.eks_cluster.grant_access(
+        eks_cluster.grant_access(
             id="KarpenterNodeRoleAccess",
             principal=karpenter_node_role.role_arn,
             access_policies=[],
@@ -261,7 +231,7 @@ class EksStack(Stack):
         '''
         Create Namespaces
         '''     
-        ecomm_ns = self.eks_cluster.add_manifest(
+        ecomm_ns = eks_cluster.add_manifest(
             "EcommNamespace",
             {
                 "apiVersion": "v1",
@@ -269,23 +239,8 @@ class EksStack(Stack):
                 "metadata": {"name": "ecomm"},
             }
         )   
-        external_secrets_ns = self.eks_cluster.add_manifest(
-            "ExternalSecretsNamespace",
-            {
-                "apiVersion": "v1",
-                "kind": "Namespace",
-                "metadata": {"name": "external-secrets"},
-            }
-        )  
-        tools_ns = self.eks_cluster.add_manifest(
-            "EcommToolsNamespace",
-            {
-                "apiVersion": "v1",
-                "kind": "Namespace",
-                "metadata": {"name": "ecomm-tools"},
-            }
-        )
-        karpenter_ns = self.eks_cluster.add_manifest(
+        
+        karpenter_ns = eks_cluster.add_manifest(
             "KarpenterNamespace",
             {
                 "apiVersion": "v1",
@@ -293,7 +248,7 @@ class EksStack(Stack):
                 "metadata": {"name": "karpenter"},
             }
         )
-        nvidia_ns = self.eks_cluster.add_manifest(
+        nvidia_ns = eks_cluster.add_manifest(
             "NvidiaNamespace",
             {
                 "apiVersion": "v1",
@@ -321,7 +276,7 @@ class EksStack(Stack):
                 }
             )
         )
-        pod_identity_agent_addon.node.add_dependency(self.eks_cluster)
+        pod_identity_agent_addon.node.add_dependency(eks_cluster)
               
         vpc_cni_addon = eks.CfnAddon(
             self,
@@ -401,7 +356,7 @@ class EksStack(Stack):
             addon_version = "v1.14.3-eksbuild.16",
             resolve_conflicts="OVERWRITE",
         )
-        coredns_addon.node.add_dependency(self.eks_cluster)
+        coredns_addon.node.add_dependency(eks_cluster)
         
         kube_proxy_addon = eks.CfnAddon(
             self,
@@ -411,7 +366,7 @@ class EksStack(Stack):
             addon_version = "v1.36.0-eksbuild.17",
             resolve_conflicts="OVERWRITE"
         )
-        kube_proxy_addon.node.add_dependency(self.eks_cluster)
+        kube_proxy_addon.node.add_dependency(eks_cluster)
 
         node_monitoring_addon = eks.CfnAddon(
             self,
@@ -421,7 +376,7 @@ class EksStack(Stack):
             addon_version = "v1.7.7-eksbuild.1",
             resolve_conflicts="OVERWRITE"
         )
-        node_monitoring_addon.node.add_dependency(self.eks_cluster)
+        node_monitoring_addon.node.add_dependency(eks_cluster)
 
 
         '''
@@ -429,7 +384,7 @@ class EksStack(Stack):
         Create the service account, roles and helm chart for karpenter
         using pod identity associations
         '''
-        karpenter_sa = self.eks_cluster.add_manifest(
+        karpenter_sa = eks_cluster.add_manifest(
             "KarpenterServiceAccount",
             {
                 "apiVersion": "v1",
@@ -445,13 +400,13 @@ class EksStack(Stack):
         karpenter_ctrl_role = role_statements.karpenter_ctrl_pod_id_role_stmt(
             self, 
             cluster_name=clustername,
-            cluster_arn=self.eks_cluster.cluster_arn,
+            cluster_arn=eks_cluster.cluster_arn,
             queue_arn=node_disruption_queue.queue_arn,
             karpenter_node_role_arn=karpenter_node_role.role_arn
         )
-        karpenter_ctrl_role.node.add_dependency(self.eks_cluster)
+        karpenter_ctrl_role.node.add_dependency(eks_cluster)
         
-        karpenter_crds = self.eks_cluster.add_helm_chart("KarpenterCRDs",
+        karpenter_crds = eks_cluster.add_helm_chart("KarpenterCRDs",
             chart="karpenter-crd",
             repository="oci://public.ecr.aws/karpenter/karpenter-crd",
             release="karpenter-crd",
@@ -474,7 +429,8 @@ class EksStack(Stack):
         karpenter_pod_identity.node.add_dependency(
             karpenter_sa
         )
-        self.karpenter = self.eks_cluster.add_helm_chart(
+        
+        self.karpenter = eks_cluster.add_helm_chart(
             "Karpenter",
             chart="karpenter",
             repository="oci://public.ecr.aws/karpenter/karpenter",
@@ -483,7 +439,7 @@ class EksStack(Stack):
             version="1.14.1",
             values=helm_values.get_karpenter_values(
                 clustername=clustername, 
-                cluster_endpoint=self.eks_cluster.cluster_endpoint,
+                cluster_endpoint=eks_cluster.cluster_endpoint,
                 queue_name=node_disruption_queue.queue_name,
                 aws_region=Aws.REGION
             )
@@ -494,7 +450,7 @@ class EksStack(Stack):
         '''
         Nvidia device plugin for GPU support
         '''
-        nvidia_driver_helm = self.eks_cluster.add_helm_chart(
+        nvidia_driver_helm = eks_cluster.add_helm_chart(
             "NvidiaDriver",
             chart="dra-driver-nvidia-gpu",
             repository="oci://registry.k8s.io/dra-driver-nvidia/charts/dra-driver-nvidia-gpu",
@@ -506,86 +462,10 @@ class EksStack(Stack):
 
 
         '''
-        External Secrets Operator
-        External secrets operator uses pod identity to assume roles
-        along with service account to access secrets in AWS secrets manager
-        '''
-        external_secrets_sa = self.eks_cluster.add_manifest(
-            "ExternalSecretsServiceAccount",
-            {
-                "apiVersion": "v1",
-                "kind": "ServiceAccount",
-                "metadata": {
-                    "name": "external-secrets",
-                    "namespace": "external-secrets",
-                },
-            }
-        )
-        external_secrets_sa.node.add_dependency(external_secrets_ns)
-
-        external_pod_identity = eks.CfnPodIdentityAssociation(
-            self,
-            "ExternalSecretsPodIdentityAssociation",
-            cluster_name=clustername,
-            namespace="external-secrets",
-            service_account="external-secrets",
-            role_arn=external_secrets_role.role_arn,
-        )
-        external_pod_identity.node.add_dependency(pod_identity_agent_addon)
-        external_pod_identity.node.add_dependency(external_secrets_sa)
-
-        external_secrets_chart = self.eks_cluster.add_helm_chart(
-            "ExternalSecretsOperator",
-            repository="https://charts.external-secrets.io",
-            chart="external-secrets",
-            release="external-secrets",
-            namespace="external-secrets",
-            create_namespace=False,
-            values={
-                "installCRDs": True,
-                "serviceAccount": {
-                    "create": False,
-                    "name": "external-secrets",
-                },
-            },
-        )
-        external_secrets_chart.node.add_dependency(external_secrets_sa)
-
-
-
-        '''
-        Fsx for Lustre components
-        '''
-        fsx_storage_sa = self.eks_cluster.add_manifest(
-            "ModelStorageServiceAccount",
-            {
-                "apiVersion": "v1",
-                "kind": "ServiceAccount",
-                "metadata": {
-                    "name": "model-storage",
-                    "namespace": "ecomm",
-                },
-            }
-        )
-        fsx_storage_sa.node.add_dependency(ecomm_ns)
-
-        fsx_storage_pod_identity = eks.CfnPodIdentityAssociation(
-            self,
-            "ModelStoragePodIdentityAssociation",
-            cluster_name=clustername,
-            namespace="ecomm",
-            service_account="model-storage",
-            role_arn=model_storage_role.role_arn,
-        )
-        fsx_storage_pod_identity.node.add_dependency(pod_identity_agent_addon)
-        fsx_storage_pod_identity.node.add_dependency(fsx_storage_sa)
-
-
-
-        '''
         Ecomm application service account and pod identity
+        used by the OpenSearch and Ecomm stack.
         '''
-        ecomm_app_sa = self.eks_cluster.add_manifest(
+        ecomm_app_sa = eks_cluster.add_manifest(
             "EcommAppServiceAccount",
             {
                 "apiVersion": "v1",
@@ -607,76 +487,7 @@ class EksStack(Stack):
             role_arn=ecomm_app_role.role_arn,
         )
         ecomm_pod_identity.node.add_dependency(pod_identity_agent_addon)
-        ecomm_pod_identity.node.add_dependency(ecomm_app_sa)
-
-
-        """
-        Karpenter NodeClasses and NodePools 
-        for ecomm, embedding and LLM workloads
-        """
-        # Karpenter Nodeclasses  
-        ecomm_nc = self.eks_cluster.add_manifest("ecomm-app-nodeclass", 
-                yaml.safe_load(open("karpenter/ecomm-app-nc.yaml").read().format(
-                    role_name=karpenter_node_role.role_name,
-                    cluster_name=clustername
-        )))
-        ecomm_nc.node.add_dependency(self.karpenter)
-        set_retain(ecomm_nc)
-
-        embedding_nc = self.eks_cluster.add_manifest("embedding-nodeclass", 
-                yaml.safe_load(open("karpenter/embedding-nc.yaml").read().format(
-                    role_name=karpenter_node_role.role_name,    
-                    cluster_name=clustername
-        )))
-        embedding_nc.node.add_dependency(self.karpenter)
-        set_retain(embedding_nc)
-
-        model_nc = self.eks_cluster.add_manifest("model-nodeclass", 
-                yaml.safe_load(open("karpenter/llm-gpu-nc.yaml").read().format(
-                    role_name=karpenter_node_role.role_name, 
-                    cluster_name=clustername
-        )))
-        model_nc.node.add_dependency(self.karpenter)
-        set_retain(model_nc)
-
-
-        #  Karpenter Nodepools    
-        ecomm_np = self.eks_cluster.add_manifest("ecomm-app-nodepool", 
-                        yaml.safe_load(open("karpenter/ecomm-app-np.yaml").read()))
-        ecomm_np.node.add_dependency(ecomm_nc)
-
-        embedding_np = self.eks_cluster.add_manifest("embedding-nodepool", 
-                yaml.safe_load(open("karpenter/embedding-np.yaml").read().format(
-                    fsx_az=lustre_info["fsx-az"]
-        )))
-        embedding_np.node.add_dependency(embedding_nc)
-
-
-        model_np = self.eks_cluster.add_manifest("model-nodepool", 
-                yaml.safe_load(open("karpenter/llm-gpu-np.yaml").read().format(
-                    fsx_az=lustre_info["fsx-az"]
-        )))
-        model_np.node.add_dependency(model_nc)
-
-
-        """
-        Persistant volumes and persistent volume claims for FSx for Lustre
-        """         
-        # Persistant volume for LLM and embeddings model download
-        model_pv = self.eks_cluster.add_manifest("model-pv", 
-                yaml.safe_load(open("lustre/lustre-pv.yaml").read().format(
-                    fsx_id=lustre_info["fsx-id"], 
-                    fsx_dns_name=lustre_info["fsx-dns-name"],
-                    fsx_mount_name=lustre_info["fsx-mount-name"]
-        )))
-        model_pv.node.add_dependency(model_nc)
-        model_pv.node.add_dependency(embedding_nc)
-
-        # Persistant volume claim for LLM and embeddings model storage
-        model_pvc = self.eks_cluster.add_manifest("model-pvc", 
-                yaml.safe_load(open("lustre/lustre-pvc.yaml").read()))
-        model_pvc.node.add_dependency(model_pv)
-
+        ecomm_pod_identity.node.add_dependency(ecomm_app_role)
       
         '''
         Cleanup karpenter node role from instance profile
@@ -702,7 +513,7 @@ class EksStack(Stack):
         if enable_alb:
 
             alb_role = role_statements.alb_pod_id_role_stmt(self)
-            alb_sa = self.eks_cluster.add_manifest(
+            alb_sa = eks_cluster.add_manifest(
                 "AlbServiceAccount",
                 {
                     "apiVersion": "v1",
@@ -730,7 +541,7 @@ class EksStack(Stack):
             alb_pod_identity.node.add_dependency(alb_sa)
 
 
-            alb = self.eks_cluster.add_helm_chart(
+            alb = eks_cluster.add_helm_chart(
                 "AwsLoadBalancer",
                 chart="aws-load-balancer-controller",
                 repository="https://aws.github.io/eks-charts",
@@ -744,6 +555,24 @@ class EksStack(Stack):
                 )
             )
             alb.node.add_dependency(self.karpenter)
+
+            self.karpenter_sg_id = karpenter_sg.security_group_id
+            self.ecomm_role_arn = ecomm_app_role.role_arn
+            self.karpenter_node_role_name = karpenter_node_role.role_name
+            self.eks_cluster_name = eks_cluster.cluster_name
+            self.eks_cluster_arn = eks_cluster.cluster_arn
+            self.eks_cluster_kubectl_role_arn = eks_cluster.kubectl_role.role_arn
+
+    @property
+    def eks_info(self) -> dict:
+        return {
+            "karpenter-sg-id": self.karpenter_sg_id,
+            "karpenter-node-role-name": self.karpenter_node_role_name,
+            "cluster-name": self.eks_cluster_name,
+            "cluster-arn": self.eks_cluster_arn,
+            "cluster-kubectl-role-arn": self.eks_cluster_kubectl_role_arn,
+            "ecomm-role-arn": self.ecomm_role_arn
+        }
 
 
 
