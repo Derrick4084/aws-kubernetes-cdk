@@ -179,30 +179,31 @@ redis_stack.add_stack_dependency(vpc_stack)
 kubernetes_stack.add_stack_dependency(vpc_stack)
 
 # --------------------------------------------------
-# Layer 3: Database configuration
+# Layer 3: Postgres Database configuration
 # --------------------------------------------------
 
 postgres_config_stack.add_stack_dependency(postgres_stack)
 
 # --------------------------------------------------
-# Layer 4: EKS infrastructure
+# Layer 4: Ecomm application dependencies
 # --------------------------------------------------
 
 lustre_stack.add_stack_dependency(kubernetes_stack)
 opensearch_stack.add_stack_dependency(kubernetes_stack)
 qdrant_eks_stack.add_stack_dependency(kubernetes_stack)
-
-# --------------------------------------------------
-# Layer 5: Kubernetes workloads
-# --------------------------------------------------
-
-llm_manifest_stack.add_stack_dependency(lustre_stack)
-
 zipkin_eks_stack.add_stack_dependency(opensearch_stack)
 zipkin_eks_stack.add_stack_dependency(kubernetes_stack)
 
 # --------------------------------------------------
-# Layer 6: Application
+# Layer 5: LLM download and deployment
+# --------------------------------------------------
+
+llm_manifest_stack.add_stack_dependency(lustre_stack)
+llm_manifest_stack.add_stack_dependency(kubernetes_stack)
+
+
+# --------------------------------------------------
+# Layer 6: Ecomm application deployment
 # --------------------------------------------------
 
 ecomm_stack.add_stack_dependency(llm_manifest_stack)

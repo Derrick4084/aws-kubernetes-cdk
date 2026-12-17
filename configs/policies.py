@@ -148,6 +148,31 @@ class RolePolicyStatements:
                 resources=[
                     f"arn:aws:s3:::all-purpose-utility/certs/ca-bundle.pem"
                 ],
+            ),
+
+            _iam.PolicyStatement(
+                actions=[
+                    "s3:ListBucket",
+                ],
+                resources=[
+                    f"arn:aws:s3:::all-purpose-utility"
+                ],
+                conditions={
+                    "StringLike": {
+                        "s3:prefix": [
+                            "documents/",
+                            "documents/*",
+                        ]
+                    }
+                }
+            ),
+            _iam.PolicyStatement(
+                actions=[
+                    "s3:GetObject",
+                ],
+                resources=[
+                    f"arn:aws:s3:::all-purpose-utility/documents/*"
+                ],
             )
         ]
         return policy_stmnt
